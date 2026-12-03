@@ -1,4 +1,6 @@
 """Outils financiers : (1) intérêts simples, (5) emprunts obligataires, (6) portefeuille."""
+from datetime import date, timedelta
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -38,6 +40,57 @@ def rendement_actuariel(flux, investi):
         return None
 
 
+MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet",
+        "août", "septembre", "octobre", "novembre", "décembre"]
+
+
+def date_fr(d):
+    return f"{d.day} {MOIS[d.month - 1]} {d.year}"
+
+
+def date_valeur(d, sens, regle, jd, jr):
+    """Date de valeur d'une opération."""
+    if regle.startswith("Quinzaine"):
+        if sens == "Versement":
+            if d.day in (1, 16):
+                return d
+            if d.day < 16:
+                return date(d.year, d.month, 16)
+            return date(d.year + 1, 1, 1) if d.month == 12 else date(d.year, d.month + 1, 1)
+        return date(d.year, d.month, 16) if d.day >= 16 else date(d.year, d.month, 1)
+    return d + timedelta(days=jd) if sens == "Versement" else d - timedelta(days=jr)
+
+
+def tableau_compte(ops, solde0, debut, arret, taux, base, tximp, regle, jd, jr):
+    """Tableau de compte (méthode hambourgeoise) avec intérêts simples sur le solde créditeur."""
+    lignes = []
+    if solde0 > 0:
+        lignes.append(("Solde initial", debut, debut, 0.0, solde0))
+    for src, d, sens, m in ops:
+        dv = max(date_valeur(d, sens, regle, jd, jr), debut)
+        lignes.append((src, d, dv, m if sens == "Retrait" else 0.0, m if sens == "Versement" else 0.0))
+    lignes.sort(key=lambda l: l[2])
+
+    solde, rows = 0.0, []
+    for i, (src, dop, dv, deb, cred) in enumerate(lignes):
+        solde += cred - deb
+        suivant = lignes[i + 1][2] if i + 1 < len(lignes) else arret
+        nj = max((min(suivant, arret) - dv).days, 0)
+        sc, sd = max(solde, 0.0), max(-solde, 0.0)
+        nc = sc * nj
+        ic = nc * taux / base
+        imp = ic * tximp / 100
+        rows.append([src, dop.strftime("%d/%m/%Y"), dv.strftime("%d/%m/%Y"), deb or np.nan, cred or np.nan,
+                     sd, sc, nj, taux * 100, nc, ic, tximp, imp, ic - imp, np.nan])
+    cols = ["Source", "Dop", "Dv", "D", "C", "SD", "SC", "NjC", "TxC", "NC", "IC", "TxImpC", "ImpC", "IC_net", "Cap_IC"]
+    df = pd.DataFrame(rows, columns=cols)
+    ic_tot, imp_tot, net_tot = df["IC"].sum(), df["ImpC"].sum(), df["IC_net"].sum()
+    total = ["Arrêté", "", arret.strftime("%d/%m/%Y"), df["D"].sum(), df["C"].sum(), np.nan, np.nan, np.nan, np.nan,
+             df["NC"].sum(), ic_tot, np.nan, imp_tot, net_tot, net_tot]
+    df.loc[len(df)] = total
+    return df, solde, ic_tot, imp_tot, net_tot
+
+
 def pct(x):
     return f"{x:.2%}"
 
@@ -48,38 +101,91 @@ tab1, tab2, tab3 = st.tabs(["Compte d'épargne", "Emprunt obligataire", "Portefe
 # ---------------------------- 1. Épargne ----------------------------
 with tab1:
     st.subheader("Compte d'épargne : intérêts simples")
-    st.write("Vous déposez une somme et la banque vous verse des intérêts. En intérêts simples, "
-             "ils sont calculés uniquement sur la somme de départ : les intérêts déjà gagnés "
-             "ne rapportent pas à leur tour.")
+    st.write("Vous déposez et retirez de l'argent, et la banque vous verse des intérêts. En intérêts simples, "
+             "ils sont calculés sur le solde créditeur, jour par jour, mais les intérêts déjà gagnés "
+             "ne rapportent pas à leur tour pendant la période. La banque ne compte pas à partir du jour "
+             "réel de l'opération, mais à partir de sa date de valeur.")
 
-    c1, c2 = st.columns(2)
-    capital = c1.number_input("Capital placé (DT)", min_value=0.0, value=10000.0, step=500.0,
-                              help="La somme que vous déposez au départ.")
-    taux_ep = c1.number_input("Taux annuel (%)", min_value=0.0, max_value=100.0, step=0.25, key="taux_epargne",
+    c1, c2, c3 = st.columns(3)
+    taux_ep = c1.number_input("Taux créditeur annuel (%)", min_value=0.0, max_value=100.0, step=0.25, key="taux_epargne",
                               help="Le taux affiché par la banque, pour une année complète.") / 100
-    jours = c2.number_input("Durée du placement (jours)", min_value=1, max_value=3650, value=180)
-    base = c2.selectbox("Base de l'année (jours)", [360, 365],
+    base = c1.selectbox("Base de l'année (jours)", [360, 365],
                         help="360 : année commerciale, utilisée en général par les banques. 365 : année civile.")
+    debut = c2.date_input("Début de la période", date(2026, 7, 1), format="DD/MM/YYYY")
+    arret = c2.date_input("Date d'arrêté du compte", date(2026, 9, 30), format="DD/MM/YYYY")
+    solde0 = c3.number_input("Solde au début de la période (DT)", min_value=0.0, value=10000.0, step=500.0)
+    tximp = c3.number_input("Impôt sur les intérêts (%)", min_value=0.0, max_value=100.0, value=20.0, step=1.0,
+                            help="Retenue à la source sur les intérêts. À adapter à votre cours (0 si exonéré).")
 
-    interet = interets_simples(capital, taux_ep, jours, base)
-    m1, m2 = st.columns(2)
-    m1.metric("Intérêts gagnés", f"{interet:,.2f} DT")
-    m2.metric("Somme récupérée à la fin", f"{capital + interet:,.2f} DT")
-    st.write(f"En plaçant {capital:,.0f} DT à {pct(taux_ep)} pendant {jours} jours, vous gagnez "
-             f"{interet:,.2f} DT. Les intérêts sont proportionnels à la durée : "
-             f"si vous doublez la durée, vous doublez les intérêts.")
+    r1, r2, r3 = st.columns(3)
+    regle = r1.radio("Règle des dates de valeur", ["Quinzaine (1er et 16 du mois)", "Jours fixes"],
+                     help="Quinzaine : un versement commence à produire des intérêts le 1er ou le 16 qui suit, "
+                          "un retrait cesse d'en produire le 1er ou le 16 qui précède. "
+                          "Jours fixes : on décale la date de quelques jours.")
+    jd = jr = 0
+    if regle == "Jours fixes":
+        jd = r2.number_input("Jours de valeur après un versement", 0, 15, 1)
+        jr = r3.number_input("Jours de valeur avant un retrait", 0, 15, 1)
 
-    st.markdown("**Ce que rapporte la même somme selon la durée**")
-    durees = [30, 90, 180, 365, 730]
-    st.dataframe(pd.DataFrame({
-        "Durée (jours)": durees,
-        "Intérêts (DT)": [round(interets_simples(capital, taux_ep, d, base), 2) for d in durees],
-        "Somme récupérée (DT)": [round(capital + interets_simples(capital, taux_ep, d, base), 2) for d in durees],
-    }), hide_index=True)
+    st.markdown("**Opérations** (ajoutez, modifiez ou supprimez des lignes)")
+    ops_df = pd.DataFrame({
+        "Source": ["Versement", "Versement", "Retrait", "Versement"],
+        "Date": [date(2026, 7, 5), date(2026, 7, 20), date(2026, 8, 12), date(2026, 9, 3)],
+        "Sens": ["Versement", "Versement", "Retrait", "Versement"],
+        "Montant (DT)": [3000.0, 1500.0, 1000.0, 2000.0],
+    })
+    ops_edit = st.data_editor(
+        ops_df, num_rows="dynamic", hide_index=True, key="ops_epargne",
+        column_config={
+            "Date": st.column_config.DateColumn("Date de l'opération", format="DD/MM/YYYY"),
+            "Sens": st.column_config.SelectboxColumn("Sens", options=["Versement", "Retrait"]),
+            "Montant (DT)": st.column_config.NumberColumn("Montant (DT)", min_value=0.0, step=100.0),
+        },
+    ).dropna(subset=["Date", "Sens", "Montant (DT)"])
+    ops = [(str(r["Source"]) if pd.notna(r["Source"]) else r["Sens"], pd.to_datetime(r["Date"]).date(),
+            r["Sens"], float(r["Montant (DT)"])) for _, r in ops_edit.iterrows()]
+
+    if arret <= debut:
+        st.warning("La date d'arrêté doit être après le début de la période.")
+    else:
+        df_c, solde_fin, ic_tot, imp_tot, net_tot = tableau_compte(
+            ops, solde0, debut, arret, taux_ep, base, tximp, regle, jd, jr)
+
+        st.markdown(f"<div style='text-align:center'><b>TABLEAU DE COMPTE</b><br>Compte<br>"
+                    f"<i>Le {date_fr(arret)}</i></div>", unsafe_allow_html=True)
+        fmt3 = {c: "{:,.3f}" for c in ["D", "C", "SD", "SC", "NC", "IC", "ImpC", "IC_net", "Cap_IC"]}
+        fmt3.update({"NjC": "{:.0f}", "TxC": "{:.2f}", "TxImpC": "{:.2f}"})
+        st.dataframe(df_c.style.format(fmt3, na_rep=""), hide_index=True, width="stretch")
+        st.caption("Dop : date de l'opération. Dv : date de valeur. D : débit (retrait). C : crédit (versement). "
+                   "SD / SC : solde débiteur / créditeur. NjC : nombre de jours où ce solde reste en place. "
+                   "TxC : taux créditeur. NC : nombres créditeurs (SC x NjC). IC : intérêts créditeurs. "
+                   "TxImpC / ImpC : taux et montant de l'impôt. IC_net : intérêts nets. "
+                   "Cap_IC : intérêts nets ajoutés au compte à l'arrêté.")
+
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Intérêts bruts", f"{ic_tot:,.3f} DT")
+        m2.metric("Impôt", f"{imp_tot:,.3f} DT")
+        m3.metric("Intérêts nets", f"{net_tot:,.3f} DT")
+        m4.metric("Solde après capitalisation", f"{solde_fin + net_tot:,.3f} DT")
+        st.write(f"Du {date_fr(debut)} au {date_fr(arret)}, le compte rapporte {ic_tot:,.3f} DT d'intérêts bruts, "
+                 f"soit {net_tot:,.3f} DT nets après impôt. Ajoutés au compte à l'arrêté, ils portent le solde "
+                 f"de {solde_fin:,.3f} DT à {solde_fin + net_tot:,.3f} DT.")
 
     with st.expander("Comment c'est calculé"):
-        st.write("Intérêts = capital x taux x durée en jours / base. Exemple : 10 000 DT à 2,5 % "
-                 "pendant 180 jours sur une base de 360 donnent 10 000 x 0,025 x 180 / 360 = 125 DT.")
+        st.write("1. Chaque opération reçoit une date de valeur (Dv), et les lignes sont classées par Dv. "
+                 "2. Après chaque ligne, on calcule le solde. 3. NjC est le nombre de jours entre cette Dv "
+                 "et la suivante (ou la date d'arrêté pour la dernière). 4. NC = solde créditeur x NjC. "
+                 "5. IC = NC x taux / base, par exemple 10 000 DT à 2,5 % pendant 180 jours sur 360 jours : "
+                 "NC = 10 000 x 180 = 1 800 000 et IC = 1 800 000 x 0,025 / 360 = 125 DT. "
+                 "6. IC_net = IC - impôt, et IC_net est capitalisé à l'arrêté. "
+                 "Un solde débiteur ne produit pas d'intérêts créditeurs.")
+
+    with st.expander("Calcul rapide sans dates"):
+        q1, q2 = st.columns(2)
+        cap_q = q1.number_input("Capital (DT)", min_value=0.0, value=10000.0, step=500.0, key="cap_q")
+        jours_q = q2.number_input("Durée (jours)", min_value=1, max_value=3650, value=180, key="jours_q")
+        i_q = interets_simples(cap_q, taux_ep, jours_q, base)
+        st.write(f"Intérêts : {i_q:,.2f} DT. Somme récupérée : {cap_q + i_q:,.2f} DT.")
 
 # ---------------------------- 2. Emprunt obligataire ----------------------------
 with tab2:

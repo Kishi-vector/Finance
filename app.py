@@ -136,7 +136,7 @@ with tab1:
     arret = c2.date_input("Date d'arrêté du compte", date(2026, 9, 30), format="DD/MM/YYYY")
     solde0 = c3.number_input("Solde au début de la période (DT)", 0.0, value=10000.0, step=500.0)
     tximp = c3.number_input("Impôt sur les intérêts (%)", 0.0, 100.0, 20.0, 1.0,
-                            help="Retenue à la source sur les intérêts. À adapter à votre cours (0 si exonéré).")
+                            help="Retenue à la source sur les intérêts (0 si exonéré).")
 
     r1, r2, r3 = st.columns(3)
     quinzaine = r1.radio("Règle des dates de valeur", ["Quinzaine (1er et 16 du mois)", "Jours fixes"],
@@ -214,8 +214,7 @@ with tab2:
     st.subheader("Emprunt obligataire")
     st.write("Une entreprise qui a besoin de financement émet des obligations. Chaque investisseur qui en achète "
              "lui prête de l'argent : elle lui verse chaque année des intérêts (calculés sur la valeur nominale) "
-             "et rembourse chaque année un certain nombre de titres, à leur valeur de remboursement. "
-             "Les valeurs par défaut reprennent l'exercice 6 du TD 05.")
+             "et rembourse chaque année un certain nombre de titres, à leur valeur de remboursement.")
 
     c1, c2 = st.columns(2)
     montant = c1.number_input("Montant de l'emprunt (DT)", 1000.0, value=500000.0, step=10000.0,
@@ -273,13 +272,12 @@ with tab2:
         s_va = ann.iloc[p - 1] + (futures / (1 + i_ob) ** np.arange(1, len(futures) + 1)).sum()
         s_vr = ann.iloc[p - 1] + df_ob["Titres en circulation"].iloc[p] * VR
         a1, a2 = st.columns(2)
-        a1.metric("Somme à payer (méthode du TD)", f"{s_va:,.3f} DT",
-                  help="Annuité de l'année p + valeur actuelle, au taux nominal, des annuités restantes.")
-        a2.metric("Si les titres restants sont rachetés à VR", f"{s_vr:,.3f} DT",
-                  help="Annuité de l'année p + titres restants en circulation x valeur de remboursement.")
-        st.caption("Deux conventions existent : la méthode du TD actualise les annuités restantes au taux nominal ; "
-                   "l'autre rembourse simplement chaque titre restant à sa valeur de remboursement. "
-                   "Utilisez celle de votre cours.")
+        a1.metric("À payer : annuités actualisées", f"{s_va:,.3f} DT")
+        a2.metric("À payer : titres rachetés à VR", f"{s_vr:,.3f} DT")
+        st.write(f"Après la {p}e annuité, il reste {df_ob['Titres en circulation'].iloc[p]:,} titres en circulation. "
+                 f"Premier montant : l'annuité de l'année {p} plus la valeur actuelle, au taux nominal, des annuités "
+                 f"restantes. Second montant : l'annuité de l'année {p} plus les titres restants remboursés à "
+                 f"{VR:,.0f} DT chacun.")
 
     with st.expander("Comment c'est calculé"):
         st.write("Intérêts de l'année = titres en circulation x valeur nominale x taux. "
@@ -388,3 +386,4 @@ with tab3:
                  "(rendement du mélange risqué - taux de l'épargne) / (aversion x variance du mélange), "
                  "limitée entre 0 % et 100 %. Les rendements et volatilités saisis sont des hypothèses : "
                  "le résultat vaut ce que valent ces hypothèses, et ne constitue pas un conseil en investissement.")
+  

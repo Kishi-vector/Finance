@@ -1,4 +1,4 @@
-"""Outils financiers : (1) intérêts simples, (2) emprunt obligataire, (3) portefeuille."""
+
 from datetime import date, timedelta
 
 import numpy as np
@@ -10,9 +10,7 @@ from scipy.optimize import brentq, minimize
 pct = lambda x: f"{x:.2%}"
 
 
-# ===== FONCTIONS =====
 def date_valeur(d, versement, quinzaine, jd, jr):
-    """Date de valeur d'une opération : règle de la quinzaine, ou décalage en jours fixes."""
     if not quinzaine:
         return d + timedelta(days=jd) if versement else d - timedelta(days=jr)
     if not versement:
@@ -23,15 +21,12 @@ def date_valeur(d, versement, quinzaine, jd, jr):
 
 
 def fins_trimestre(debut, arret):
-    """Fins de trimestre strictement comprises entre le début et l'arrêté, puis la date d'arrêté."""
     fins = [date(y, m, j) for y in range(debut.year, arret.year + 1)
             for m, j in ((3, 31), (6, 30), (9, 30), (12, 31))]
     return [e for e in fins if debut < e < arret] + [arret]
 
 
 def tableau_compte(ops, solde0, debut, arret, taux, base, tximp, quinzaine, jd, jr):
-    """Tableau de compte : intérêts simples sur le solde créditeur, capitalisés (nets d'impôt) à chaque fin de
-    trimestre. ops = [(sens, date, montant)]. Une ligne = (source, date opération, date valeur, débit, crédit)."""
     attente = sorted(((s, d, max(date_valeur(d, s == "Versement", quinzaine, jd, jr), debut),
                        m if s == "Retrait" else 0.0, m if s == "Versement" else 0.0) for s, d, m in ops),
                      key=lambda l: l[2])
@@ -50,7 +45,7 @@ def tableau_compte(ops, solde0, debut, arret, taux, base, tximp, quinzaine, jd, 
                 nc, ic, tximp, imp, ic - imp, cred if src == "Capitalisation IC" else np.nan]
 
     for j, fin in enumerate(fins):
-        prise = lambda l: j == len(fins) - 1 or l[2] < fin  # la dernière période prend tout le reste
+        prise = lambda l: j == len(fins) - 1 or l[2] < fin
         seg = sorted(depart + [l for l in attente if prise(l)], key=lambda l: l[2])
         attente = [l for l in attente if not prise(l)]
         seg_rows = [ligne(*l, max((min(suiv, fin) - l[2]).days, 0))
@@ -59,7 +54,7 @@ def tableau_compte(ops, solde0, debut, arret, taux, base, tximp, quinzaine, jd, 
         nc_s, ic_s, imp_s, net_s = (sum(r[k] for r in seg_rows) for k in (9, 10, 12, 13))
         recap.append([f"{fin:%d/%m/%Y}", nc_s, ic_s, imp_s, net_s, solde + net_s])
         depart = [("Capitalisation IC", fin, fin, 0.0, net_s)]
-    rows.append(ligne(*depart[0], 0))  # capitalisation finale, à la date d'arrêté
+    rows.append(ligne(*depart[0], 0))  
 
     cols = ["Source", "Dop", "Dv", "D", "C", "SD", "SC", "NjC", "TxC", "NC", "IC", "TxImpC", "ImpC", "IC_net", "Cap_IC"]
     df = pd.DataFrame(rows, columns=cols)
@@ -70,9 +65,6 @@ def tableau_compte(ops, solde0, debut, arret, taux, base, tximp, quinzaine, jd, 
 
 
 def table_oblig(N, VN, VR, i, n, annuites_constantes):
-    """Tableau d'amortissement d'un emprunt obligataire, en nombres entiers de titres.
-    Amortissements constants : N/n titres par an. Annuités (à peu près) constantes : le nombre de titres amortis suit
-    une progression géométrique de raison 1 + r, avec r = VN·i / VR. Les cumuls sont arrondis : la somme fait N."""
     r, k = VN * i / VR, np.arange(n + 1)
     cum = N * ((1 + r) ** k - 1) / ((1 + r) ** n - 1) if annuites_constantes and r > 0 else N * k / n
     M = np.floor(cum + 0.5).astype(int)  # titres amortis cumulés
@@ -84,7 +76,6 @@ def table_oblig(N, VN, VR, i, n, annuites_constantes):
 
 
 def rendement_actuariel(flux, investi):
-    """Taux y tel que la valeur actuelle des flux (fins d'année) égale la somme investie."""
     try:
         return brentq(lambda y: sum(c / (1 + y) ** (t + 1) for t, c in enumerate(flux)) - investi, -0.9, 5)
     except ValueError:
@@ -93,7 +84,6 @@ def rendement_actuariel(flux, investi):
 
 @st.cache_data
 def optimiser(mu, sig, rho, rf):
-    """Portefeuilles de variance minimale et de Sharpe maximal, et frontière efficiente (sans vente à découvert)."""
     mu, sig = np.array(mu), np.array(sig)
     k = len(mu)
     corr = np.full((k, k), rho)
@@ -112,7 +102,6 @@ def optimiser(mu, sig, rho, rf):
             np.array([np.sqrt(var(w)) for w in front]), np.array([w @ mu for w in front]))
 
 
-# ===== INTERFACE =====
 st.set_page_config(page_title="Outils financiers", layout="wide")
 st.title("Outils financiers")
 st.write("Trois outils reliés entre eux : placer de l'argent, financer un projet par obligations, "
@@ -120,7 +109,6 @@ st.write("Trois outils reliés entre eux : placer de l'argent, financer un proje
          "de l'obligation servent de point de départ à l'onglet Portefeuille.")
 tab1, tab2, tab3 = st.tabs(["Compte d'épargne", "Emprunt obligataire", "Portefeuille"])
 
-# ---------------------------- 1. Épargne ----------------------------
 with tab1:
     st.subheader("Compte d'épargne : intérêts simples")
     st.write("Vous déposez et retirez de l'argent, et la banque vous verse des intérêts. En intérêts simples, "
@@ -209,7 +197,6 @@ with tab1:
         i_q = cap_q * taux_ep * jours_q / base
         st.write(f"Intérêts : {i_q:,.2f} DT. Somme récupérée : {cap_q + i_q:,.2f} DT.")
 
-# ---------------------------- 2. Emprunt obligataire ----------------------------
 with tab2:
     st.subheader("Emprunt obligataire")
     st.write("Une entreprise qui a besoin de financement émet des obligations. Chaque investisseur qui en achète "
@@ -288,7 +275,6 @@ with tab2:
                  "dont la somme fait N. Le rendement de l'investisseur est le taux qui rend la somme versée à "
                  "l'achat égale à la valeur actuelle de tout ce qu'il reçoit ensuite.")
 
-# ---------------------------- 3. Portefeuille ----------------------------
 with tab3:
     st.subheader("Gestion et optimisation du portefeuille")
     st.write("Répartir son argent entre plusieurs placements permet de réduire le risque sans renoncer "

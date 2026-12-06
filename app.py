@@ -1,11 +1,9 @@
-
 from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
-from scipy.optimize import brentq, minimize
+from scipy.optimize import brentq
 
 pct = lambda x: f"{x:.2%}"
 
@@ -64,9 +62,14 @@ def tableau_compte(ops, solde0, debut, arret, taux, base, tximp, quinzaine, jd, 
     return df, recap_df, solde, s.IC, s.ImpC, s.IC_net
 
 
-def table_oblig(N, VN, VR, i, n, annuites_constantes):
+def table_oblig(N, VN, VR, i, n, mode):
     r, k = VN * i / VR, np.arange(n + 1)
-    cum = N * ((1 + r) ** k - 1) / ((1 + r) ** n - 1) if annuites_constantes and r > 0 else N * k / n
+    if mode == "In fine":
+        cum = np.where(k == n, N, 0)
+    elif mode.startswith("Annuités") and r > 0:
+        cum = N * ((1 + r) ** k - 1) / ((1 + r) ** n - 1)
+    else:
+        cum = N * k / n
     M = np.floor(cum + 0.5).astype(int)  # titres amortis cumulés
     m, Np = np.diff(M), N - M[:-1]
     interets, amort = Np * VN * i, m * VR
@@ -82,32 +85,10 @@ def rendement_actuariel(flux, investi):
         return None
 
 
-@st.cache_data
-def optimiser(mu, sig, rho, rf):
-    mu, sig = np.array(mu), np.array(sig)
-    k = len(mu)
-    corr = np.full((k, k), rho)
-    np.fill_diagonal(corr, 1.0)
-    cov = np.outer(sig, sig) * corr
-    var = lambda w: w @ cov @ w
-
-    def opt(obj, extra=()):
-        cons = [{"type": "eq", "fun": lambda w: w.sum() - 1}, *extra]
-        return minimize(obj, np.ones(k) / k, method="SLSQP", bounds=[(0, 1)] * k, constraints=cons).x
-
-    w_min = opt(var)
-    w_tan = opt(lambda w: -(w @ mu - rf) / np.sqrt(var(w)))
-    front = [opt(var, [{"type": "eq", "fun": lambda w, t=t: w @ mu - t}]) for t in np.linspace(w_min @ mu, mu.max(), 40)]
-    return (w_min, w_tan, np.sqrt(var(w_min)), np.sqrt(var(w_tan)),
-            np.array([np.sqrt(var(w)) for w in front]), np.array([w @ mu for w in front]))
-
-
 st.set_page_config(page_title="Outils financiers", layout="wide")
 st.title("Outils financiers")
-st.write("Trois outils reliés entre eux : placer de l'argent, financer un projet par obligations, "
-         "puis répartir un capital entre plusieurs placements. Le taux net de l'épargne et le rendement "
-         "de l'obligation servent de point de départ à l'onglet Portefeuille.")
-tab1, tab2, tab3 = st.tabs(["Compte d'épargne", "Emprunt obligataire", "Portefeuille"])
+st.write("Deux outils : placer de l'argent sur un compte d'épargne, puis financer un projet par obligations.")
+tab1, tab2 = st.tabs(["Compte d'épargne", "Emprunt obligataire"])
 
 with tab1:
     st.subheader("Compte d'épargne : intérêts simples")
@@ -212,16 +193,18 @@ with tab2:
                          help="Prix auquel chaque titre est remboursé. Au-dessus du nominal : prime de remboursement.")
     i_ob = c2.number_input("Taux nominal annuel (%)", 0.0, 50.0, 10.0, 0.25) / 100
     n = c2.number_input("Durée (années)", 1, 40, 20)
-    mode = c2.radio("Mode de remboursement", ["Amortissements constants", "Annuités constantes"],
+    mode = c2.radio("Mode de remboursement", ["Amortissements constants", "Annuités constantes", "In fine"],
                     help="Amortissements constants : le même nombre de titres remboursés chaque année. "
                          "Annuités constantes : annuités à peu près égales (le nombre de titres remboursés "
-                         "augmente chaque année, et c'est un nombre entier, d'où le « à peu près »).")
+                         "augmente chaque année, et c'est un nombre entier, d'où le « à peu près »). "
+                         "In fine : seuls les intérêts sont payés chaque année, tous les titres sont "
+                         "remboursés la dernière année.")
     prix = c2.number_input("Prix d'émission (% du nominal)", 50.0, 150.0, 100.0, 0.5,
                            help="100 % : l'obligation est vendue à sa valeur nominale. "
                                 "Sert au calcul du rendement de l'investisseur.")
 
     N = max(round(montant / VN), 1)
-    df_ob = table_oblig(N, VN, VR, i_ob, n, mode.startswith("Annuités"))
+    df_ob = table_oblig(N, VN, VR, i_ob, n, mode)
     ann = df_ob["Annuité"]
     y_ob = rendement_actuariel(ann.tolist(), N * VN * prix / 100)
 
@@ -236,6 +219,9 @@ with tab2:
         st.write(f"L'entreprise verse des annuités presque constantes, de {ann.min():,.0f} à {ann.max():,.0f} DT. "
                  f"Le nombre de titres remboursés chaque année augmente d'environ {pct(VN * i_ob / VR)} par an : "
                  f"{df_ob['Titres amortis'].iloc[0]:,} la première année, {df_ob['Titres amortis'].iloc[-1]:,} la dernière.")
+    elif mode == "In fine":
+        st.write(f"L'entreprise paie seulement {ann.iloc[0]:,.0f} DT d'intérêts chaque année, puis rembourse "
+                 f"les {N:,} titres à {VR:,.0f} DT la dernière année : l'annuité finale est de {ann.iloc[-1]:,.0f} DT.")
     else:
         st.write(f"L'entreprise rembourse environ {N / n:,.0f} titres par an, soit {N / n * VR:,.0f} DT. "
                  f"Les intérêts baissent avec le nombre de titres en circulation : l'annuité passe de "
@@ -251,6 +237,9 @@ with tab2:
     st.dataframe(aff.style.format({c: "{:,.2f}" for c in aff.columns[2:]} | {"Titres en circulation": "{:,.0f}",
                                                                               "Titres amortis": "{:,.0f}"}, na_rep=""),
                  hide_index=True, width="stretch")
+    st.download_button("Télécharger le tableau (CSV)",
+                       df_ob.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
+                       "tableau_amortissement.csv", "text/csv")
 
     if n > 1:
         st.markdown("**Remboursement par anticipation**")
@@ -272,104 +261,6 @@ with tab2:
                  "Avec annuités constantes, le nombre de titres amortis est en progression géométrique de raison "
                  "1 + r, où r = (valeur nominale x taux) / valeur de remboursement, et "
                  "m1 = N x r / ((1 + r)^n - 1). Les cumuls sont arrondis pour garder des nombres entiers de titres "
-                 "dont la somme fait N. Le rendement de l'investisseur est le taux qui rend la somme versée à "
+                 "dont la somme fait N. En in fine, aucun titre n'est amorti avant la dernière année, où les N "
+                 "titres sont remboursés d'un coup. Le rendement de l'investisseur est le taux qui rend la somme versée à "
                  "l'achat égale à la valeur actuelle de tout ce qu'il reçoit ensuite.")
-
-with tab3:
-    st.subheader("Gestion et optimisation du portefeuille")
-    st.write("Répartir son argent entre plusieurs placements permet de réduire le risque sans renoncer "
-             "à tout le rendement, parce que les placements ne baissent pas tous en même temps. "
-             "Cet onglet cherche le meilleur mélange pour votre capital et votre tolérance au risque.")
-
-    rf = taux_ep * (1 - tximp / 100)
-    rend_ob = 0.05 if y_ob is None else y_ob
-    st.write(f"Point de départ repris des autres onglets : le compte d'épargne rapporte {pct(rf)} net d'impôt, "
-             f"sans risque, et l'obligation rapporte {pct(rend_ob)}.")
-
-    st.markdown("**Vos placements** (modifiez les valeurs ou ajoutez une ligne)")
-    df = st.data_editor(pd.DataFrame({"Actif": ["Actions A", "Actions B", "Immobilier"],
-                                      "Rendement (%)": [9.0, 7.0, 6.0], "Volatilité (%)": [18.0, 14.0, 10.0]}),
-                        num_rows="dynamic", hide_index=True, key="actifs").dropna()
-    st.caption("Rendement : ce que vous espérez gagner par an. Volatilité : de combien le placement peut "
-               "s'écarter de ce rendement d'une année à l'autre. Plus elle est haute, plus le placement est risqué.")
-
-    c1, c2, c3, c4 = st.columns(4)
-    somme = c1.number_input("Montant à investir (DT)", 1000.0, value=50000.0, step=1000.0)
-    rho = c2.slider("Corrélation entre les actifs", 0.0, 0.95, 0.3, 0.05,
-                    help="0 : les actifs évoluent indépendamment. Proche de 1 : ils montent et baissent ensemble, "
-                         "donc diversifier protège moins.")
-    A = c3.slider("Aversion au risque", 1.0, 10.0, 4.0, 0.5,
-                  help="1 : vous acceptez de grosses variations pour viser un meilleur rendement. "
-                       "10 : vous préférez la sécurité.")
-    obl = c4.checkbox("Inclure l'obligation de l'onglet 2", True)
-    vol_ob = c4.number_input("Volatilité de l'obligation (%)", 0.1, 100.0, 4.0, 0.5, disabled=not obl)
-    if obl:
-        df = pd.concat([df, pd.DataFrame({"Actif": ["Obligation"], "Rendement (%)": [round(rend_ob * 100, 2)],
-                                          "Volatilité (%)": [vol_ob]})], ignore_index=True)
-    df = df[df["Volatilité (%)"] > 0]
-    if len(df) < 2:
-        st.warning("Renseignez au moins 2 actifs avec une volatilité positive.")
-        st.stop()
-
-    noms = df["Actif"].astype(str).tolist()
-    mu = df["Rendement (%)"].to_numpy(float) / 100
-    sig = df["Volatilité (%)"].to_numpy(float) / 100
-    w_min, w_tan, s_min, s_tan, f_vol, f_ret = optimiser(tuple(mu), tuple(sig), rho, rf)
-    r_min, r_tan = w_min @ mu, w_tan @ mu
-    sharpe = (r_tan - rf) / s_tan
-    y = float(np.clip((r_tan - rf) / (A * s_tan**2), 0, 1)) if r_tan > rf else 0.0
-    r_rec, s_rec = (1 - y) * rf + y * r_tan, y * s_tan
-    poids = np.r_[1 - y, y * w_tan]
-
-    st.markdown("### Résultat")
-    if r_tan <= rf:
-        st.write("Aucun de ces placements ne rapporte plus que le compte d'épargne. Dans ce cas, "
-                 "prendre du risque n'a pas d'intérêt et tout le capital reste sur l'épargne.")
-    else:
-        detail = ", ".join(f"{nom} {w:.0%}" for nom, w in sorted(zip(noms, w_tan), key=lambda p: -p[1]) if w >= 0.005)
-        st.write(f"Avec votre niveau d'aversion au risque ({A:g}/10), il est conseillé de placer "
-                 f"{y:.0%} de votre capital ({y * somme:,.0f} DT) en actifs risqués et {1 - y:.0%} "
-                 f"({(1 - y) * somme:,.0f} DT) sur le compte d'épargne. "
-                 f"Dans la part risquée, le meilleur équilibre entre rendement et risque est : {detail}.")
-        st.write(f"Résultat attendu : {pct(r_rec)} par an, soit environ {r_rec * somme:,.0f} DT sur {somme:,.0f} DT, "
-                 f"avec une volatilité de {pct(s_rec)}. Ce sont des moyennes : une année donnée, le résultat réel "
-                 f"peut être plus haut ou plus bas.")
-
-    fig = go.Figure()
-    pt = lambda x, v, name, **kw: fig.add_scatter(x=np.atleast_1d(x) * 100, y=np.atleast_1d(v) * 100, name=name, **kw)
-    xs = np.array([0, s_tan * 1.6])
-    pt(f_vol, f_ret, "Meilleurs mélanges possibles", mode="lines")
-    pt(xs, rf + sharpe * xs, "Mélange avec l'épargne", mode="lines", line=dict(dash="dash"))
-    pt(sig, mu, "Chaque actif seul", mode="markers+text", text=noms, textposition="top center")
-    pt(s_min, r_min, "Risque minimal", mode="markers", marker=dict(size=11, symbol="diamond"))
-    pt(s_tan, r_tan, "Meilleur rendement par unité de risque", mode="markers", marker=dict(size=12, symbol="star"))
-    pt(s_rec, r_rec, "Votre portefeuille", mode="markers", marker=dict(size=11, symbol="square"))
-    fig.update_layout(xaxis_title="Risque (volatilité, %)", yaxis_title="Rendement espéré (%)", height=450, margin=dict(t=20))
-
-    left, right = st.columns([3, 2])
-    left.plotly_chart(fig, width="stretch")
-    left.caption("Plus un point est haut, plus il rapporte. Plus il est à gauche, moins il est risqué. "
-                 "La courbe montre les meilleurs mélanges possibles : en dessous, on peut faire mieux.")
-    right.markdown("**Votre répartition**")
-    right.dataframe(pd.DataFrame({"Placement": ["Épargne (sans risque)"] + noms, "Part (%)": np.round(poids * 100, 1),
-                                  "Montant (DT)": np.round(poids * somme, 0)}), hide_index=True, width="stretch")
-
-    st.markdown("**Comparaison de trois stratégies**")
-    lignes = [("Prudence maximale (risque minimal)", r_min, s_min),
-              ("Tout en actifs risqués, bien équilibrés", r_tan, s_tan),
-              ("Votre portefeuille (avec épargne)", r_rec, s_rec)]
-    st.dataframe(pd.DataFrame({
-        "Stratégie": [l[0] for l in lignes],
-        "Rendement espéré": [pct(l[1]) for l in lignes],
-        "Risque": [pct(l[2]) for l in lignes],
-        "Gain annuel espéré (DT)": [f"{l[1] * somme:,.0f}" for l in lignes],
-        "Ratio de Sharpe": [f"{(l[1] - rf) / l[2]:.2f}" if l[2] > 0 else "-" for l in lignes],
-    }), hide_index=True, width="stretch")
-
-    with st.expander("Comment lire ces résultats"):
-        st.write("Le ratio de Sharpe mesure le rendement gagné au-dessus de l'épargne pour chaque point de risque pris : "
-                 "plus il est élevé, mieux le risque est payé. La part investie en actifs risqués vaut "
-                 "(rendement du mélange risqué - taux de l'épargne) / (aversion x variance du mélange), "
-                 "limitée entre 0 % et 100 %. Les rendements et volatilités saisis sont des hypothèses : "
-                 "le résultat vaut ce que valent ces hypothèses, et ne constitue pas un conseil en investissement.")
-  
